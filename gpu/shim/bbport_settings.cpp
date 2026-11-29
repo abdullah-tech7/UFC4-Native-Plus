@@ -136,7 +136,7 @@ void Load() {
                               : MenuLanguage::English;
     }
     if (FILE* file = std::fopen(Path(), "r")) {
-        char line[256];
+        char line[1024];
         while (std::fgets(line, sizeof(line), file)) {
             std::string text{line};
             text.erase(text.find_last_not_of(" \t\r\n") + 1);
@@ -275,7 +275,7 @@ void Save() {
     bool had_lines = false;
     std::vector<bool> written(keys.size());
     if (FILE* file = std::fopen(Path(), "r")) {
-        char line[512];
+        char line[1024];
         while (std::fgets(line, sizeof(line), file)) {
             had_lines = true;
             std::string text{line};

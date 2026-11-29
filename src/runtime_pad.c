@@ -72,28 +72,29 @@ static SDL_Gamepad *gamepad;
 /* SacredFire: ports 2..4 for split screen: the gamepad named in bbport.ini (port.N=), opened while
  * connected; the game sees user N logged in while the port has its gamepad. Port 1 is `gamepad`. */
 #define PORTS 4
-typedef struct { char want[64]; SDL_Gamepad *pad; int opened, present; } Port;
+typedef struct { char want[512]; SDL_Gamepad *pad; int opened, present; } Port;
 static Port ports[PORTS]; /* ports[0].want overrides BB_GAMEPAD for port 1 */
 static unsigned pad_rescan_attempts; /* misses in a row looking for a bound controller (current_gamepad) */
 static struct timespec config_mtime; static uint64_t config_checked;
 static void load_ports(void) {
     const char *path=getenv("BB_CONFIG");
     FILE *f=path ? fopen(path,"r") : NULL;
-    char fresh[PORTS][64]; memset(fresh,0,sizeof fresh);
+    char fresh[PORTS][sizeof ports[0].want]; memset(fresh,0,sizeof fresh);
     if (f) {
-        char line[512];
+        char line[1024];
         while (fgets(line,sizeof line,f)) {
             if (strncmp(line,"port.",5) || line[5]<'1' || line[5]>'4' || line[6]!='=') continue;
             char *v=line+7; v[strcspn(v,"\r\n")]=0;
             while (*v==' ' || *v=='\t') ++v;
-            snprintf(fresh[line[5]-'1'],sizeof fresh[0],"%.63s",v);
+            if (strlen(v)<sizeof fresh[0]) strcpy(fresh[line[5]-'1'],v);
         }
         fclose(f);
     }
     for (int p=0;p<PORTS;++p) {
         if (strcmp(fresh[p],ports[p].want)) {
             pad_rescan_attempts=0; /* a new binding is looked for afresh */
-            snprintf(ports[p].want,sizeof ports[p].want,"%.63s",fresh[p]);
+            strcpy(ports[p].want,fresh[p]);
+            if (gamepad) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
             if (p && ports[p].pad) { SDL_CloseGamepad(ports[p].pad); ports[p].pad=NULL; }
             if (p) printf("Runtime: controller port %d -> %s\n",p+1,fresh[p][0] ? fresh[p] : "(none)");
         }
@@ -110,10 +111,10 @@ static void refresh_ports(uint64_t now) {
     config_mtime=st.mtim;
     load_ports();
 }
-/* 1 when the gamepad id is claimed by a port other than `except` (ports 2..4 with a name). */
+/* Preferences identify candidates; only an open instance belongs to a port. */
 static int is_preferred(SDL_JoystickID id, const char *want);
 static int claimed_by_other_port(SDL_JoystickID id, int except) {
-    for (int p=1;p<PORTS;++p) if (p!=except && ports[p].want[0] && is_preferred(id,ports[p].want)) return 1;
+    for (int p=1;p<PORTS;++p) if (p!=except && ports[p].pad && SDL_GetGamepadID(ports[p].pad)==id) return 1;
     return 0;
 }
 /* Per-port stick calibration (the functions follow the axis helpers below). */
@@ -136,6 +137,7 @@ static SDL_Gamepad *port_gamepad(int p) {
     SDL_JoystickID *ids=SDL_GetGamepads(&count);
     for (int i=0; ids && i<count && !port->pad; ++i) {
         if (!is_preferred(ids[i],port->want)) continue;
+        if (!strncmp(ports[0].want,"path:",5) && is_preferred(ids[i],ports[0].want)) continue;
         if (gamepad && SDL_GetGamepadID(gamepad)==ids[i]) continue; /* port 1 has it */
         if (claimed_by_other_port(ids[i],p)) continue;
         port->pad=SDL_OpenGamepad(ids[i]);
@@ -287,6 +289,10 @@ static const char *preferred_gamepad(void) {
     return ports[0].want[0] ? ports[0].want : want;
 }
 static int is_preferred(SDL_JoystickID id, const char *want) {
+    if (!strncmp(want,"path:",5)) {
+        const char *path=SDL_GetGamepadPathForID(id);
+        return path && !strcmp(path,want+5);
+    }
     char guid[33];
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id),guid,sizeof guid);
     const char *name=SDL_GetGamepadNameForID(id);
@@ -302,6 +308,7 @@ static int gamepad_active(SDL_Gamepad *g) {
 /* The chosen gamepad, else the first while it is not connected (checked again every second, it
  * is taken as soon as it connects); the controller used last takes over (below); called under lock. */
 static SDL_Gamepad *current_gamepad(void) {
+    static SDL_Gamepad *others[8]; static int other_count;
     static int on_preferred; static uint64_t last_scan;
     if (!sdl_ready) sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
     if (sdl_ready<0) return NULL;
@@ -329,6 +336,10 @@ static SDL_Gamepad *current_gamepad(void) {
     const int rescan_due=now-last_reinit>5000000 && attempts<PAD_RESCAN_ATTEMPTS;
     if (!gamepad || requested || (port_missing && rescan_due) || (want && !on_preferred && now-last_scan>1000000)) {
         last_scan=now;
+        /* Give configured guest users one matching instance each before P1 takes a fallback. */
+        port_missing=0;
+        for (int p=1;p<PORTS;++p)
+            if (ports[p].want[0] && !port_gamepad(p)) port_missing=1;
         int count=0, pick=-1;
         SDL_JoystickID *ids=SDL_GetGamepads(&count);
         for (int i=0; want && ids && i<count && pick<0; ++i) if (is_preferred(ids[i],want) && !claimed_by_other_port(ids[i],0)) pick=i;
@@ -336,12 +347,19 @@ static SDL_Gamepad *current_gamepad(void) {
             last_reinit=now;
             SDL_free(ids); ids=NULL;
             if (gamepad) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
+            for (int p=1;p<PORTS;++p) if (ports[p].pad) {
+                SDL_CloseGamepad(ports[p].pad); ports[p].pad=NULL;
+            }
+            for (int i=0;i<other_count;++i) if (others[i]) SDL_CloseGamepad(others[i]);
+            other_count=0;
+            pick=-1;
             SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
             if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) { sdl_ready=-1; return NULL; }
+            for (int p=1;p<PORTS;++p) if (ports[p].want[0]) port_gamepad(p);
             ids=SDL_GetGamepads(&count);
             if (requested) printf("Runtime: controllers re-enumerated on request: %d found\n",count);
             else if (reinits++<3) printf("Runtime: %s; devices re-enumerated: %d found\n",want && pick<0 ? "chosen gamepad not seen" : "no gamepad or a port's controller missing",count);
-            for (int i=0; want && ids && i<count && pick<0; ++i) if (is_preferred(ids[i],want)) pick=i;
+            for (int i=0; want && ids && i<count && pick<0; ++i) if (is_preferred(ids[i],want) && !claimed_by_other_port(ids[i],0)) pick=i;
             /* Found what was missing: attempts start over; else one more miss, the last one reported. */
             int still_missing=(want ? pick<0 : count==0);
             for (int p=1;p<PORTS && !still_missing;++p) if (ports[p].want[0] && !ports[p].pad) {
@@ -372,10 +390,12 @@ static SDL_Gamepad *current_gamepad(void) {
     static uint64_t last_switch_scan;
     if (now-last_switch_scan>100000) {
         last_switch_scan=now;
-        static SDL_Gamepad *others[8]; static int other_count;
         int count=0;
         SDL_JoystickID *ids=SDL_GetGamepads(&count);
-        for (int i=0;i<other_count;++i) if (others[i] && !SDL_GamepadConnected(others[i])) { others[i]=NULL; }
+        for (int i=0;i<other_count;++i) if (others[i] && (!SDL_GamepadConnected(others[i]) ||
+                claimed_by_other_port(SDL_GetGamepadID(others[i]),0) || others[i]==gamepad)) {
+            SDL_CloseGamepad(others[i]); others[i]=NULL;
+        }
         for (int i=0; ids && i<count; ++i) {
             if (gamepad && SDL_GetGamepadID(gamepad)==ids[i]) continue;
             if (claimed_by_other_port(ids[i],0)) continue;
@@ -389,7 +409,7 @@ static SDL_Gamepad *current_gamepad(void) {
             }
         }
         SDL_free(ids);
-        if (gamepad && !gamepad_active(gamepad)) {
+        if (gamepad && !(want && !strncmp(want,"path:",5)) && !gamepad_active(gamepad)) {
             for (int j=0;j<other_count;++j) {
                 if (!others[j] || !gamepad_active(others[j])) continue;
                 SDL_Gamepad *previous=gamepad;

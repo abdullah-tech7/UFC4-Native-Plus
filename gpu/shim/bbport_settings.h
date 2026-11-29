@@ -64,7 +64,7 @@ inline constexpr int OutputDefault = 1; ///< 1920x1080, the game's own size
 /// gamepad name; the runtime re-reads the file when the menu saves it).
 constexpr int ControllerPorts = 4;
 struct Values {
-    std::array<std::array<char, 64>, ControllerPorts> ports{}; ///< guarded by PortsMutex()
+    std::array<std::array<char, 512>, ControllerPorts> ports{}; ///< guarded by PortsMutex()
     std::atomic<MenuLanguage> menu_language{MenuLanguage::Russian};
     std::atomic<int> upscaler{UpscalerFsr3};
     std::atomic<int> preset{NativeAA};

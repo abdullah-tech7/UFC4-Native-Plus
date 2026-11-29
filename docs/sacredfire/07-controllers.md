@@ -11,11 +11,13 @@
   (`Runtime: gamepad switched to ...`).
 - Split screen: the in-game menu (Insert or L3+R3) has a "Controllers (split screen)" section.
   Port 1 is the player; ports 2..4 take one connected gamepad each. The choice is saved to
-  bbport.ini (`port.N=<GUID>`), the runtime re-reads the file within a second, opens that
+  bbport.ini (`port.N=path:<SDL device path>` when available, otherwise a GUID), the runtime re-reads the file within a second, opens that
   gamepad for the port and logs user N in (UserService login event, name "Player N") while it
   is connected; `scePadOpen(user N)` returns handle N and reads that pad only (no keyboard).
   Unassigning a port logs the user out. Confirmed 2026-10-09: a second gamepad assigned to port 2
   logged user 2 in ("user 2 logged in (controller port 2)") and joined a split-screen session.
+
+Two controllers of the same model can share a GUID and a name. The overlay shows their current SDL instance IDs so you can assign them separately. A saved device path follows the same controller when SDL reports that path again. Existing name and GUID bindings still select a matching controller; only its open instance is reserved.
 
 ## Rescan (2026-10-11)
 

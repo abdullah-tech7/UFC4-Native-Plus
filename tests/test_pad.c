@@ -94,6 +94,32 @@ int main(void) {
     assert(data.buttons==(BTN_CROSS|BTN_R2|BTN_R1) && data.r2==255);
     assert(bindings[IN_CROSS].key_count==2 && bindings[IN_CROSS].keys[0]==SDL_SCANCODE_X &&
            bindings[IN_CROSS].keys[1]==SDL_SCANCODE_SPACE);
+    /* Both pads advertise the same model. P2 owns only the open instance. */
+    SDL_JoystickID second=SDL_AttachVirtualJoystick(&desc);
+    assert(second && second!=id);
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id),ports[1].want,sizeof ports[1].want);
+    assert(is_preferred(second,ports[1].want));
+    SDL_Gamepad *p2=port_gamepad(1);
+    assert(p2 && SDL_GetGamepadID(p2)==second);
+    assert(claimed_by_other_port(second,0) && !claimed_by_other_port(id,0));
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_EAST,false));
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,false));
+    assert(SDL_SetJoystickVirtualAxis(joystick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-32768));
+    assert(SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(p2),SDL_GAMEPAD_BUTTON_SOUTH,true));
+    SDL_UpdateGamepads();
+    assert(SDL_GetGamepadButton(p2,SDL_GAMEPAD_BUTTON_SOUTH));
+    usleep(110000); /* allow an idle-P1 takeover scan */
+    assert(!gamepad_active(gamepad));
+    assert(SDL_GetGamepadID(current_gamepad())==id);
+    assert(!SDL_GetGamepadButton(gamepad,SDL_GAMEPAD_BUTTON_SOUTH));
+    assert(SDL_DetachVirtualJoystick(second));
+    assert(!port_gamepad(1));
+    SDL_JoystickID reconnected=SDL_AttachVirtualJoystick(&desc);
+    assert(reconnected && reconnected!=second);
+    assert(SDL_GetGamepadID(port_gamepad(1))==reconnected);
+    ports[1].want[0]=0;
+    assert(!port_gamepad(1));
+    assert(SDL_DetachVirtualJoystick(reconnected));
     SDL_CloseJoystick(joystick);
     if (gamepad) SDL_CloseGamepad(gamepad);
     gamepad=NULL;

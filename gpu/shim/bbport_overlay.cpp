@@ -536,12 +536,18 @@ void Menu() {
     {
         int count = 0;
         SDL_JoystickID* ids = SDL_GetGamepads(&count);
-        std::vector<std::pair<std::string, std::string>> pads; // guid, label
+        std::vector<std::pair<std::string, std::string>> pads; // binding, label
         for (int i = 0; ids && i < count; ++i) {
             char guid[33];
             SDL_GUIDToString(SDL_GetGamepadGUIDForID(ids[i]), guid, sizeof guid);
             const char* name = SDL_GetGamepadNameForID(ids[i]);
-            pads.emplace_back(guid, std::string(name ? name : "gamepad") + "  [" + std::string(guid).substr(0, 8) + "]");
+            const char* path = SDL_GetGamepadPathForID(ids[i]);
+            std::string binding = guid;
+            if (path && *path && std::strlen(path) + 5 < s.ports[0].size()) {
+                binding = std::string("path:") + path;
+            }
+            pads.emplace_back(binding, std::string(name ? name : "gamepad") +
+                "  [" + std::to_string(ids[i]) + "]");
         }
         SDL_free(ids);
         bool changed = false;
@@ -552,8 +558,8 @@ void Menu() {
                 current = s.ports[size_t(p)].data();
             }
             std::string label = current.empty() ? (p == 0 ? BbSettings::MenuText("(first / last used)", "(первый / последний использованный)") : BbSettings::MenuText("(none)", "(нет)")) : current;
-            for (const auto& [guid, text] : pads) {
-                if (guid == current) label = text;
+            for (const auto& [binding, text] : pads) {
+                if (binding == current) label = text;
             }
             char title[32];
             std::snprintf(title, sizeof title, "%s %d", BbSettings::MenuText("Port", "Порт"), p + 1);
@@ -563,10 +569,10 @@ void Menu() {
                     s.ports[size_t(p)][0] = 0;
                     changed = true;
                 }
-                for (const auto& [guid, text] : pads) {
-                    if (ImGui::Selectable(text.c_str(), guid == current)) {
+                for (const auto& [binding, text] : pads) {
+                    if (ImGui::Selectable(text.c_str(), binding == current)) {
                         std::lock_guard lk{BbSettings::PortsMutex()};
-                        std::snprintf(s.ports[size_t(p)].data(), s.ports[size_t(p)].size(), "%s", guid.c_str());
+                        std::snprintf(s.ports[size_t(p)].data(), s.ports[size_t(p)].size(), "%s", binding.c_str());
                         changed = true;
                     }
                 }
