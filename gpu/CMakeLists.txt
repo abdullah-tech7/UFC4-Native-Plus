@@ -233,7 +233,7 @@ if (WIN32)
     target_compile_options(sacredfire-game PRIVATE $<$<COMPILE_LANGUAGE:C>:${BB_C_WARNINGS}>)
     target_compile_definitions(sacredfire-game PRIVATE ${BB_WIN_DEFS})
     target_include_directories(sacredfire-game PRIVATE ${BB_SRC} ${BB_SRC}/src)
-    target_link_libraries(sacredfire-game PRIVATE bbgpu atrac9 Zydis::Zydis onecore bcrypt ws2_32 winmm -pthread)
+    target_link_libraries(sacredfire-game PRIVATE bbgpu atrac9 Zydis::Zydis onecore bcrypt ws2_32 iphlpapi winmm -pthread)
     # The PS4 range (64 GiB - 1 TiB) must stay free of host allocations: no high-entropy ASLR
     # (image ASLR and the other mitigations stay on; docs/sacredfire/13-windows-port.md). The
     # guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
@@ -291,6 +291,14 @@ if (WIN32)
     target_include_directories(deterministic-fp-test PRIVATE ${BB_SRC} ${BB_SRC}/src)
     target_link_libraries(deterministic-fp-test PRIVATE Zydis::Zydis onecore bcrypt -pthread)
     add_dependencies(windows-tests deterministic-fp-test)
+    add_executable(online-net-test EXCLUDE_FROM_ALL ${BB_SRC}/tests/test_online_net.c ${BB_SRC}/src/runtime_net.c)
+    set_target_properties(online-net-test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+    target_compile_options(online-net-test PRIVATE ${BB_C_WARNINGS} -UNDEBUG)
+    target_compile_definitions(online-net-test PRIVATE ${BB_WIN_DEFS})
+    target_include_directories(online-net-test PRIVATE ${BB_SRC} ${BB_SRC}/src)
+    target_link_libraries(online-net-test PRIVATE ws2_32 iphlpapi -pthread)
+    target_link_options(online-net-test PRIVATE -Wl,--disable-high-entropy-va)
+    add_dependencies(windows-tests online-net-test)
 endif()
 
 # Explicit test targets; neither launches the game nor needs a Vulkan device.

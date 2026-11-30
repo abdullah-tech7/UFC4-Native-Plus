@@ -12,8 +12,11 @@ import time
 
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parent
-sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'tools')]
+# Source tree keeps this script in tools/; packaged launches copy it beside scripts/ and tools/.
+MODULE_ROOT=ROOT.parent if not (ROOT/'scripts').is_dir() else ROOT
+sys.path[:0]=[str(MODULE_ROOT/'scripts'),str(MODULE_ROOT/'tools')]
 from save_snapshots import create_backup, launch_guard
+from ufc4_online import PrivateServer, local_ipv4, online_guest_patch, online_player_name, private_ipv4
 
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -70,7 +73,9 @@ def launch(args):
     env.update({
         'BB_GAME_PROFILE':'ufc4','BB_GAME_VARIANT':'ufc4-known',
         'BB_CONFIG':str(ROOT/'ufc4.ini'),'BB_USER_DIR':str(ROOT/'user'),
-        'BB_GPU_USER_DIR':str(ROOT/'user'),'BB_NEO':'0',
+        # UFC4 reserves a sparse 4 GiB arena beside its render allocations.
+        'BB_DMEM_MB':'8192',
+        'BB_GPU_USER_DIR':str(ROOT/'user'),'BB_NEO':'1',
         'BB_HEAP_HOOKS':'0','BB_HEAP_SITES':'0','BB_FREE_CHECK':'0',
         'BB_DISCARD_HOOK':'0','BB_GNM_OBSERVE':'0','BB_PATCH_SHADERS':'0',
         'BB_READBACKS':'2','BB_READBACK_LINEAR':'1','BB_GPU_WRITE_TWINS':'0',
@@ -79,17 +84,29 @@ def launch(args):
         'BB_HONEST_LABELS':'1',
         # Retain submitted commands until decoding, as the donor launcher does.
         'BB_COPY_GPU_BUFFERS':'1',
-        # v0.1.5's coherent write windows and upload path, as its Windows
-        # launcher uses. Native shader dither restores hair-card coverage.
-        'BB_WRITE_WINDOW':'1','BB_WRITE_STEP':'1','BB_PREUPLOAD':'1',
+        'BB_WRITE_WINDOW':'0','BB_WRITE_STEP':'0','BB_PREUPLOAD':'1',
         'BB_Z16S8_AS_D16':'1','BB_ALPHA_TO_MASK':'1','SHADPS4_BC_MODE':'3',
-        'BB_VBLANK_HZ':'480','BB_FLIP_RATE':'0','BB_FPS_LIMIT':'100','BB_PRESENT_MODE':'Mailbox',
-        'BB_INTERNAL_WIDTH':'1920','BB_INTERNAL_HEIGHT':'1080',
-        'BB_WINDOW_SIZE':'1920x1080','BB_FULLSCREEN':'1',
+        'BB_VBLANK_HZ':'480','BB_FLIP_RATE':'0','BB_FPS_LIMIT':'90','BB_PRESENT_MODE':'Fifo',
+        'BB_FRAMES_AHEAD':'2','BB_PREP_WORKERS':'6','BB_CROWD_CULL':'1','BB_ANISO':'16',
+        'BB_UPSCALER':'off',
+        'BB_INTERNAL_WIDTH':'2560','BB_INTERNAL_HEIGHT':'1440',
+        'BB_WINDOW_SIZE':'2560x1440','BB_FULLSCREEN':'1',
         'BB_SKIP_MOVIES':'1','BB_SKIP_MOVIE_FILE':str(ROOT/'share/skip_movie.mkv'),
-        'BB_FRAME_STATS':'1','BB_USER_NAME':'Player 1','BB_LANGUAGE':'20',
+        'BB_FRAME_STATS':'1','BB_USER_NAME':'Player 1','BB_LANGUAGE':'8',
         'VK_LOADER_LAYERS_DISABLE':'*',
     })
+    if args.online_mode=='join':
+        if not args.online_server:raise ValueError('Join mode requires --online-server.')
+        online_address=private_ipv4(args.online_server)
+    elif args.online_mode=='host':
+        online_address=private_ipv4(args.online_server) if args.online_server else local_ipv4()
+    else:online_address=None
+    if online_address:
+        settings_path=getattr(args,'settings',None) or MODULE_ROOT/'launcher.json'
+        configured_name=getattr(args,'player_name',None)
+        env['BB_USER_NAME']=online_player_name(settings_path,configured_name)
+        env['BB_ONLINE_SERVER']=online_address;env.setdefault('BB_NET_LOG','1')
+        print(f'Online player name: {env["BB_USER_NAME"]}',flush=True)
     info=json.loads((cache/'link.json').read_text())
     command=[str(runtime),str(cache/'boot-linked.bin'),'--app0',str(game),
         '--user',env['BB_USER_DIR'],'--import-names',str(cache/'import_names.txt'),
@@ -97,22 +114,33 @@ def launch(args):
     # The donor runtime defaults to a ten-second watchdog when this is omitted.
     # Pass zero explicitly for normal play, which disables that watchdog.
     command+=['--timeout',str(args.timeout)]
+    if online_address:
+        command+=['--patches',str(online_guest_patch(cache/'boot-linked.bin'))]
     print(f'Runtime timeout: {args.timeout} seconds (0 = disabled).',flush=True)
-    print('Starting offline runtime.',flush=True)
+    print(f'Starting {"online" if online_address else "offline"} runtime.',flush=True)
     print('Renderer: UFC3 v0.1.5; skin and hair correction confirmed by the user. Graphics settings preserved.',flush=True)
-    with launch_guard(ROOT/'user'):
-        backup=create_backup(ROOT/'user/savedata',ROOT/'user/save_backups')
-        print(f'Save backup: {backup if backup else "unchanged or no saves yet"}',flush=True)
-        process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=sys.stdout,stderr=sys.stderr)
-        try:return process.wait(timeout=args.timeout+15 if args.timeout else None)
-        except subprocess.TimeoutExpired:
-            process.kill();process.wait();raise RuntimeError('La prueba excedió su límite de tiempo.')
+    server=PrivateServer(MODULE_ROOT,online_address,ROOT/'logs') if args.online_mode=='host' else None
+    try:
+        if server:server.start()
+        with launch_guard(ROOT/'user'):
+            backup=create_backup(ROOT/'user/savedata',ROOT/'user/save_backups')
+            print(f'Save backup: {backup if backup else "unchanged or no saves yet"}',flush=True)
+            process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=sys.stdout,stderr=sys.stderr)
+            try:return process.wait(timeout=args.timeout+15 if args.timeout else None)
+            except subprocess.TimeoutExpired:
+                process.kill();process.wait();raise RuntimeError('La prueba excedió su límite de tiempo.')
+    finally:
+        if server:server.stop()
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game',type=Path)
     parser.add_argument('--prepare-only',action='store_true')
     parser.add_argument('--timeout',type=int,default=0)
+    parser.add_argument('--online-mode',choices=('offline','host','join'),default='offline')
+    parser.add_argument('--online-server',default='')
+    parser.add_argument('--player-name',default=None,help='online player name (blank or Player 1 generates a persistent per-install name)')
+    parser.add_argument('--settings',type=Path,default=MODULE_ROOT/'launcher.json',help='launcher settings JSON file')
     parser.add_argument('--no-dialog',action='store_true')
     args=parser.parse_args()
     if not 0<=args.timeout<=180:parser.error('timeout debe estar entre 0 y 180 segundos')

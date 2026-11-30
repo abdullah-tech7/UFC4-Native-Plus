@@ -35,6 +35,26 @@ class IdentityTests(unittest.TestCase):
                        b'EASW-Token-Expiry-Time: '):
             self.assertIn(header, answer)
 
+    def test_identity_returns_nonempty_pid_object(self):
+        account = self.store.account(123, 'Host')
+        request = b'GET /proxy/identity/pids/me HTTP/1.0\r\nX-UFC3-Psn-Id: 123\r\nX-UFC3-Online-Id: Host\r\n\r\n'
+        with patch.object(ufc3_server, 'IDENTITIES', self.store):
+            answer = ufc3_server.nucleus_answer(request)
+        self.assertTrue(answer.startswith(b'HTTP/1.1 200 OK\r\n'))
+        payload = json.loads(answer.split(b'\r\n\r\n', 1)[1])
+        self.assertEqual(payload['pid']['pidId'], account.id)
+        self.assertEqual(payload['pid']['pidType'], 'NUCLEUS')
+
+    def test_xmshd_search_returns_empty_result_object(self):
+        body = (b'{"metadata":[{"from":"14","name":"MEDIA_TYPE","to":"14","type":"long"},'
+                b'{"from":"7000000","name":"VERSION_NUM","to":"2147483647","type":"long"}]}')
+        request = (b'POST /xmshd/search HTTP/1.0\r\nContent-Type: application/json\r\n'
+                   b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+        answer = ufc3_server.nucleus_answer(request)
+        self.assertTrue(answer.startswith(b'HTTP/1.1 200 OK\r\n'))
+        self.assertEqual(json.loads(answer.split(b'\r\n\r\n', 1)[1]),
+                         {'results': [], 'count': 0, 'totalCount': 0})
+
     def test_census_subscribe_reply_has_timeouts_and_empty_list(self):
         payload = ufc3_server.census_subscribe(None)
         fields, consumed = decode_struct(payload)
@@ -309,7 +329,7 @@ class GameManagerTests(unittest.TestCase):
             ufc3_games.SEARCHES.clear()
 
     @staticmethod
-    def _search(account, peer_ip, weight_classes=None, **criteria):
+    def _search(account, peer_ip, weight_classes=None, version='1.14', **criteria):
         """startMatchmakingScenario as UFC sends it (SCNA as blaze_tdf decodes it)."""
         from blaze_tdf import MAP, UNION, Union
         import ufc3_games
@@ -325,7 +345,7 @@ class GameManagerTests(unittest.TestCase):
         names.update(criteria)
         pnet = Union(2, 'VALU', STRUCT, Struct(INIP=(STRUCT, network_address()),
                                               EXIP=(STRUCT, network_address()), MACI=(INT, 0)))
-        request = Struct(CMGD=(STRUCT, Struct(GVER=(STRING, '1.14'), PNET=(UNION, pnet))),
+        request = Struct(CMGD=(STRUCT, Struct(GVER=(STRING, version), PNET=(UNION, pnet))),
                          SCNA=(MAP, (STRING, 12, [(k, generic(v)) for k, v in sorted(names.items())])),
                          SCNM=(STRING, 'ufcH2HUnranked'))
         return ufc3_games.matchmake(request, account, object(), peer_ip, lambda *_: None)
@@ -389,6 +409,33 @@ class GameManagerTests(unittest.TestCase):
         # A value the server has no default for still passes through when the other abstains.
         games = self._matched_games(None, None, UFC_FIGHT_RULES=['2'])
         self.assertEqual({dict(g['ATTR'][1][2])['FightRules'] for g in games}, {'2'})
+
+    def test_ufc4_matchmaking_metadata_is_accepted_without_game_attributes(self):
+        from blaze_tdf import decode_struct
+        from ufc3_auth import Account
+        import ufc3_games
+
+        ufc3_games.GAMES.clear()
+        ufc3_games.SEARCHES.clear()
+        self.addCleanup(ufc3_games.GAMES.clear)
+        self.addCleanup(ufc3_games.SEARCHES.clear)
+        metadata = {'UFC_MatchupHash': ['4740516'], 'UFC_VENUE_ID': ['abstain'],
+                    'UFC_VENUE_TYPE': ['0']}
+        self._search(Account(1000000001, 111, 'WindowsHost'), '192.168.1.129',
+                     version='1.27.00', **metadata)
+        _, notifications = self._search(Account(1000000002, 222, 'LinuxGuest'), '192.168.1.2',
+                                        version='1.27.00', **metadata)
+        setups = [frame for _, frame in notifications
+                  if frame.component == ufc3_games.GAME_MANAGER
+                  and frame.command == ufc3_games.NOTIFY_GAME_SETUP]
+        self.assertEqual(len(setups), 2)
+        for frame in setups:
+            fields, consumed = decode_struct(frame.payload)
+            self.assertEqual(consumed, len(frame.payload))
+            attributes = dict(fields['GAME'][1]['ATTR'][1][2])
+            self.assertEqual(set(attributes), {'GameMode', 'MaxRounds', 'ClockType',
+                                               'CustomFighterOption', 'FightRules', 'WeightClass'})
+        self.assertFalse(ufc3_games.SEARCHES)
 
     def test_game_data_has_no_tags_outside_ufcs_schema(self):
         for game in self._matched_games(None, None):
