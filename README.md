@@ -303,4 +303,4 @@ Visit **#Support_UFC4-Native-Plus** for troubleshooting, technical assistance, a
 
 ### 💬 Join the Community
 
-[Dynasty Team Discord](https://discord.gg/8qCwnGRpH)
+[Dynasty Team Discord](https://discord.gg/umgPu9r8a)
