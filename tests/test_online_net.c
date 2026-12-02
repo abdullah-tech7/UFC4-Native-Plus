@@ -65,7 +65,89 @@ typedef struct { uint32_t events, pad; uint64_t ident, data; } NetEvent;
 typedef int32_t (ABI *EpollCreate)(const char *, int);
 typedef int32_t (ABI *EpollControl)(int, int, int, const NetEvent *);
 typedef int32_t (ABI *EpollWait)(int, NetEvent *, int, int);
+typedef int32_t (ABI *NpState)(int32_t, uint32_t *);
+typedef int32_t (ABI *NpOnlineId)(int32_t, char *);
+typedef int32_t (ABI *NpAccountId)(int32_t, uint64_t *);
+typedef int32_t (ABI *NpCheckPlus)(int32_t, const void *, uint8_t *);
+typedef int32_t (ABI *CtlState)(int32_t *);
+typedef int32_t (ABI *CtlInfo)(int, void *);
+typedef int32_t (ABI *CtlNat)(uint32_t *);
+typedef int32_t (ABI *Resolve)(int, const char *, uint32_t *, int, int, int);
+typedef int32_t (ABI *ResolveError)(int, int32_t *);
 static int socket_udp(const char *ip, int port, Address *address);
+
+static void set_test_env(const char *key, const char *value) {
+#ifdef _WIN32
+    _putenv_s(key, value);
+#else
+    setenv(key, value, 1);
+#endif
+}
+
+static void clear_test_env(const char *key) {
+#ifdef _WIN32
+    _putenv_s(key, "");
+#else
+    unsetenv(key);
+#endif
+}
+
+static void offline_isolation(void) {
+    clear_test_env("BB_ONLINE_SERVER");
+    set_test_env("BB_ONLINE_ADDRESS", "26.166.82.75");
+    set_test_env("BB_NET_LOG", "0");
+    assert(!runtime_net_resolve("sceNetSocket"));
+    assert(!runtime_net_resolve("sceNetCtlGetState"));
+    assert(!runtime_net_resolve("sceNpGetState"));
+    assert(!runtime_net_resolve("sceHttpInit"));
+    puts("Offline HLE isolation OK");
+}
+
+static void hle_identity(const char *expected_address, const char *expected_server) {
+    uint32_t state = 0;
+    assert(GET(NpState, "sceNpGetState")(1, &state) == 0 && state == 2);
+    char online_id[20];
+    memset(online_id, 0xa5, sizeof online_id);
+    assert(GET(NpOnlineId, "sceNpGetOnlineId")(1, online_id) == 0);
+    assert(memchr(online_id, 0, sizeof online_id) && strlen(online_id) <= 16);
+    set_test_env("BB_USER_NAME", "Alice One");
+    uint64_t first = 0, second = 0;
+    assert(GET(NpAccountId, "sceNpGetAccountIdA")(1, &first) == 0 && first);
+    set_test_env("BB_USER_NAME", "Bob Two");
+    assert(GET(NpAccountId, "sceNpGetAccountIdA")(1, &second) == 0 && second != first);
+    uint8_t plus[33];
+    memset(plus, 0xa5, sizeof plus);
+    assert(GET(NpCheckPlus, "sceNpCheckPlus")(1, NULL, plus) == 0);
+    assert(plus[0] == 1);
+    for (size_t i = 1; i < sizeof plus; ++i) assert(plus[i] == 0);
+
+    int32_t connected = 0;
+    assert(GET(CtlState, "sceNetCtlGetState")(&connected) == 0 && connected == 3);
+    char address[16] = "", mask[16] = "", route[16] = "", dns[16] = "";
+    assert(GET(CtlInfo, "sceNetCtlGetInfo")(14, address) == 0);
+    assert(GET(CtlInfo, "sceNetCtlGetInfo")(15, mask) == 0);
+    assert(GET(CtlInfo, "sceNetCtlGetInfo")(16, route) == 0);
+    assert(GET(CtlInfo, "sceNetCtlGetInfo")(17, dns) == 0);
+    struct in_addr parsed;
+    assert(inet_pton(AF_INET, address, &parsed) == 1);
+    assert((ntohl(parsed.s_addr) >> 24) != 127);
+    if (expected_address) assert(!strcmp(address, expected_address));
+    assert(inet_pton(AF_INET, mask, &parsed) == 1 && parsed.s_addr);
+    assert(!strcmp(route, expected_server) && !strcmp(dns, expected_server));
+    uint32_t nat[4] = {0};
+    assert(GET(CtlNat, "sceNetCtlGetNatInfo")(nat) == 0);
+    assert(!strcmp(address, inet_ntoa(*(struct in_addr *)&nat[3])));
+
+    uint32_t resolved = 0;
+    assert(GET(Resolve, "sceNetResolverStartNtoa")(1, "accounts.ea.com", &resolved, 0, 0, 0) == 0);
+    assert(resolved == inet_addr(expected_server));
+    assert((uint32_t)GET(Resolve, "sceNetResolverStartNtoa")(1, "example.org", &resolved, 0, 0, 0) == 0x804101e2);
+    int32_t error = 0;
+    assert(GET(ResolveError, "sceNetResolverGetError")(1, &error) == 0 && error == (int32_t)0x804101e2);
+    assert(GET(Resolve, "sceNetResolverStartNtoa")(1, "203.0.113.9", &resolved, 0, 0, 0) == 0);
+    assert(resolved == inet_addr("203.0.113.9"));
+    printf("Online HLE identity, NetCtl and resolver OK (%s/%s)\n", address, mask);
+}
 
 static int socket_p2p(Address *addr, unsigned vport) {
     int id = GET(Create, "sceNetSocket")("virtual P2P", 2, 6, 0);
@@ -282,6 +364,10 @@ static void peer_transport(const char *ip, int port, int listener, int p2p) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc == 2 && !strcmp(argv[1], "--offline")) {
+        offline_isolation();
+        return 0;
+    }
 #ifdef _WIN32
     _putenv_s("BB_ONLINE_SERVER", "127.0.0.1");
     _putenv_s("BB_NET_LOG", "0");
@@ -289,6 +375,32 @@ int main(int argc, char **argv) {
     setenv("BB_ONLINE_SERVER", "127.0.0.1", 1);
     setenv("BB_NET_LOG", "0", 1);
 #endif
+    if (argc == 3 && !strcmp(argv[1], "--address")) {
+        set_test_env("BB_ONLINE_ADDRESS", argv[2]);
+        hle_identity(argv[2], "127.0.0.1");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--route-server")) {
+        set_test_env("BB_ONLINE_SERVER", argv[2]);
+        hle_identity(argv[2], argv[2]);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--reject-server")) {
+        set_test_env("BB_ONLINE_SERVER", argv[2]);
+        assert(!runtime_net_resolve("sceNetSocket"));
+        puts("Invalid server address rejected");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--reject-address")) {
+        set_test_env("BB_ONLINE_ADDRESS", argv[2]);
+        assert(!runtime_net_resolve("sceNetSocket"));
+        puts("Non-local advertised address rejected");
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--hle")) {
+        hle_identity(NULL, "127.0.0.1");
+        return 0;
+    }
     if (argc == 3 && (!strcmp(argv[1], "--listen") || !strcmp(argv[1], "--p2p-listen")))
         peer_transport("127.0.0.1", atoi(argv[2]), 1, !strcmp(argv[1], "--p2p-listen"));
     else if (argc == 4 && (!strcmp(argv[1], "--peer") || !strcmp(argv[1], "--p2p-peer")))

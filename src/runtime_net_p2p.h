@@ -77,7 +77,8 @@ static int32_t p2p_bind(int id, const PsSockaddrIn *addr) {
         }
     }
     pthread_mutex_unlock(&lock);
-    LOG("bind P2P %d %s vport %u -> %s", id, addr_text(addr), ntohs(addr->vport), error ? "error" : "ok");
+    char text[48]; addr_text(addr, text, sizeof text);
+    LOG("bind P2P %d %s vport %u -> %s", id, text, ntohs(addr->vport), error ? "error" : "ok");
     return error ? fail(error) : 0;
 }
 static int32_t p2p_autobind(int id) {

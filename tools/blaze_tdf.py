@@ -10,10 +10,10 @@ then 7 bits per byte.
 """
 import struct
 
-# Heat2 wire type. TimeValue is 0xB (one signed varint, microseconds). The eboot's
-# typeinfo id for that class is 0xE; that id is not the byte on the wire.
+# Heat2 wire type. TimeValue uses the integer varint representation; its 0x0E
+# reflection kind is not a distinct byte on the wire.
 INT, STRING, BLOB, STRUCT, LIST, MAP, UNION, VARIABLE, OBJTYPE, OBJID, FLOAT, TIME, GENERIC = (
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xB, 12)
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 12)
 
 
 # Message types (top 3 bits of the type byte).

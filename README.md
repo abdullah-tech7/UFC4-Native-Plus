@@ -100,6 +100,18 @@ A dedicated keyboard remapping system with customizable controls.
 - Audio volume control.
 - Convenient setup and launch workflow.
 
+### 🌐 Private Online Preview
+
+- Offline, host and join modes through `UFC4Online.exe`.
+- Local Blaze/EA service emulation, simulated PSN identity and private LAN/VPN addressing.
+- Quick Fight matchmaking, fighter selection, full fights, reports and rematch flow.
+- The host searches first in **Главное меню → СЕТЕВЫЕ РЕЖИМЫ → БЫСТРЫЙ БОЙ**; the guest searches second.
+- Required host ports: TCP `42230`, `40443`, `40080`, `10041`, `10744`; UDP `17502`.
+- Windows Firewall or security prompts must be approved manually by the user running the game.
+
+See [Windows package instructions](packaging/windows/README-UFC4.md). This preview uses private
+addresses and does not provide public Internet matchmaking.
+
 ## 📦 Release
 
 See the [Releases](https://github.com/abdullah-tech7/UFC4-Native-Plus/releases) page for downloads and complete release notes.

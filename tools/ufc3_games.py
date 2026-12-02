@@ -578,6 +578,8 @@ MATCH_CRITERIA = (
     ('CustomFighterOption', 'UFC_CUSTOM_FIGHTER', ['0', '1']),
     ('FightRules', 'UFC_FIGHT_RULES', ['0']),
 )
+# UFC4 sends these to matchmaking, but they are not replicated game attributes.
+MATCH_METADATA_CRITERIA = ('UFC_MatchupHash', 'UFC_VENUE_ID', 'UFC_VENUE_TYPE')
 
 
 def scenario_criteria(request) -> dict:
@@ -588,7 +590,7 @@ def scenario_criteria(request) -> dict:
     scna = field(request, 'SCNA', MAP, (STRING, GENERIC, []))
     if not isinstance(scna, tuple) or len(scna) != 3 or scna[:2] != (STRING, GENERIC):
         raise GameError('invalid scenario attributes map')
-    supported = {name for _, name, _ in MATCH_CRITERIA}
+    supported = {name for _, name, _ in MATCH_CRITERIA} | set(MATCH_METADATA_CRITERIA)
     for name, value in scna[2]:
         if name not in supported or name in out:
             raise GameError('unknown or duplicate scenario criterion')

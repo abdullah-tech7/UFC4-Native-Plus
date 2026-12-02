@@ -103,7 +103,7 @@ if [[ ${1:-} == --test ]]; then
     out/eventflag-test
     # ufc3 online: the PS4 network ABI (without the local server) and the Blaze/EASO server.
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_online_net.c src/runtime_net.c -o out/online-net-test
-    out/online-net-test
+    UFC4_ONLINE_NET_TEST="$PWD/out/online-net-test" python3 -m unittest -v tests.test_online_hle
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc -Wl,--gc-sections -ffunction-sections tests/test_time_conversion.c -o out/time-conversion-test
     out/time-conversion-test
     python3 -m unittest discover -s tests -p test_online_server.py

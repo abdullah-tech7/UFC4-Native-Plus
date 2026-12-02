@@ -20,13 +20,21 @@ def main():
     args.out.mkdir(parents=True,exist_ok=True)
     binary=args.out/'bin';binary.mkdir(exist_ok=True)
     obj=binary/'ufc4-services.obj'
+    net_obj=binary/'ufc4-online.obj'
     common=[str(args.compiler),'-O2','-Wall','-Wextra','-Werror']
     build_env=os.environ.copy();build_env.update(TMP=str(args.out.resolve()),TEMP=str(args.out.resolve()))
     subprocess.run([*common,'-c','-g0','-DUFC4_DONOR_EXTENSION=1','-DUFC4_DONOR_V015=1',
         '-fno-asynchronous-unwind-tables','-fno-unwind-tables','-fno-stack-protector',
         '-fno-omit-frame-pointer',str(SOURCE/'src/runtime_ufc4.c'),'-o',str(obj)],check=True,env=build_env)
-    link(args.donor,obj,binary/'ufc4-runtime.exe',DONOR_SHA256)
+    subprocess.run([*common,'-c','-g0','-DUFC4_DONOR_EXTENSION=1','-DUFC4_DONOR_V015=1',
+        '-Druntime_net_resolve=ufc4_runtime_net_resolve',
+        '-fno-asynchronous-unwind-tables','-fno-unwind-tables','-fno-stack-protector',
+        '-fno-omit-frame-pointer',str(SOURCE/'src/runtime_net.c'),'-o',str(net_obj)],check=True,env=build_env)
+    link(args.donor,[obj,net_obj],binary/'ufc4-runtime.exe',DONOR_SHA256)
     subprocess.run([*common,'-municode','-mwindows','-Wl,--no-insert-timestamp',str(SOURCE/'tools/ufc4_entry.c'),
         '-o',str(args.out/'UFC4.exe')],check=True,env=build_env)
+    subprocess.run([*common,'-municode','-mwindows','-Wl,--no-insert-timestamp',
+        str(SOURCE/'tools/ufc4_online_entry.c'),'-lws2_32','-lshell32','-lole32',
+        '-o',str(args.out/'UFC4Online.exe')],check=True,env=build_env)
 
 if __name__=='__main__':main()

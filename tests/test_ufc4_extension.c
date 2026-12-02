@@ -45,6 +45,7 @@ const char *runtime_file_user_dir(void) { return "work/mock-profile"; }
 uintptr_t runtime_file_resolve(const char *name) { (void)name;return 654; }
 int32_t *runtime_errno(void) { return &test_errno; }
 uintptr_t runtime_services_resolve(const char *name) { (void)name; return 123; }
+uintptr_t runtime_content_resolve(const char *name) { (void)name; return 321; }
 const char *runtime_symbol(const char *name) {
     if (!strncmp(name,"sceNetSocket#",13)) return "sceNetSocket";
     return NULL;
@@ -68,10 +69,6 @@ static void *errno_thread(void *context) {
     assert(*u4_net_errno_location()==9); return NULL;
 }
 int main(void) {
-#ifdef UFC4_DONOR_V015
-    assert(!ufc4_offline_resolver("sceNetConnect#libSceNet"));
-    assert(!ufc4_offline_resolver("any-online-export"));
-#endif
     uint64_t mount_info[6]={0};u4_set_quota("/savedata0",576);
     assert(!u4_save_info("/savedata0",mount_info) && mount_info[0]==576 && mount_info[1]==573);
     test_save_size=0;assert(!u4_save_info("/savedata0",mount_info) && mount_info[1]==576);
@@ -147,10 +144,25 @@ int main(void) {
     assert(!ufc4_pft_flag(&flag) && flag==0);
     assert(ufc4_pft_flag(NULL)==(int32_t)0x80d90002);
     assert(!ufc4_is_prospero());
+    uintptr_t silent=ufc4_audio_in_resolve("BohEAQ7DlUE#libSceAudioIn");
+    assert(silent && silent==ufc4_audio_in_resolve("6QP1MzdFWhs#libSceAudioIn"));
+    assert(silent==ufc4_services_resolve("BohEAQ7DlUE#libSceAudioIn"));
+    assert(((GUEST int32_t (*)(void))silent)()==(int32_t)0x80260109);
     assert(ufc4_services_resolve("sceNetSocket#libSceNet")== (uintptr_t)u4_net_socket);
     assert(ufc4_services_resolve("sceNetSocket#anotherLibrary")==123);
     assert(ufc4_bbgpu_fallback("unknown#libkernel")==456);
     assert(ufc4_bbgpu_fallback("xmhnAoxN3Wk#libSceAppContentPft")== (uintptr_t)ufc4_pft_flag);
+    assert(ufc4_content_resolve("99b82IKXpH4#libSceAppContent")==321);
+    GUEST int32_t (*addon_list)(uint32_t,void *,uint32_t,uint32_t *)=
+        (GUEST int32_t (*)(uint32_t,void *,uint32_t,uint32_t *))
+        ufc4_content_resolve("xnd8BJzAxmk#libSceAppContent");
+    assert((uintptr_t)addon_list!=321);
+    unsigned char addon_entries[16];memset(addon_entries,0xa5,sizeof(addon_entries));
+    uint32_t addon_hits=99;
+    assert(addon_list(2,addon_entries,2,&addon_hits)==0 && addon_hits==0);
+    assert(addon_list(2,NULL,0,&addon_hits)==0 && addon_hits==0);
+    assert(addon_list(2,NULL,0,NULL)==(int32_t)0x80d90002);
+    for (unsigned i=0;i<sizeof(addon_entries);++i) assert(addon_entries[i]==0xa5);
     assert(u4_net_socket("test",28,2,0)==(int32_t)0x8041012f);
     int id=u4_net_socket("regression-test",2,2,17); assert(id>=10000);
     int yes=1; assert(!u4_net_set_option(id,0xffff,0x1200,&yes,4));

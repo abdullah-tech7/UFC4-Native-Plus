@@ -8,11 +8,17 @@
  * egress is not filtered yet. The game's HTTP requests (sceHttp) go to the same server in plain
  * HTTP. PSN web APIs (friends, invitations) stay unavailable.
  *
+ * BB_ONLINE_ADDRESS=<local IPv4> optionally selects the interface advertised for P2P. Without it,
+ * the server's route is used; a loopback server selects an active VPN adapter before LAN adapters.
  * BB_NET_LOG=1 (default on in this mode): every call, for working out the online flow. */
 #define _GNU_SOURCE
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include "runtime.h"
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,12 +31,16 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <wchar.h>
 typedef SOCKET HostSocket;
 #define BAD_SOCKET INVALID_SOCKET
 #define close_socket closesocket
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -46,10 +56,13 @@ typedef int HostSocket;
 
 /* ---- configuration ---- */
 static int online = -1;
+static pthread_mutex_t configure_lock = PTHREAD_MUTEX_INITIALIZER;
 static char server_host[256];
 static uint32_t server_addr; /* network order */
+static uint32_t local_addr, local_mask; /* network order */
 static int net_log;
 static uint64_t net_trace_size;
+static int configure_local_address(void);
 #ifndef _WIN32
 /* BB_MEMGREP=text:file: while the game runs, creating "<file>.go" makes it search all of its
  * readable memory for <text> and save 16 KiB around each hit to <file> (then "<file>.go" is
@@ -113,8 +126,7 @@ static void *memgrep_thread(void *arg) {
     return NULL;
 }
 #endif
-static void configure(void) {
-    if (online >= 0) return;
+static void configure_unlocked(void) {
 #ifndef _WIN32
     if (getenv("BB_MEMGREP")) { pthread_t t; pthread_create(&t, NULL, memgrep_thread, NULL); pthread_detach(t); }
 #endif
@@ -125,7 +137,8 @@ static void configure(void) {
     char *colon = strrchr(server_host, ':');
     if (colon && !strchr(colon, ']')) *colon = 0; /* a port is ignored: the server's ports are fixed */
 #ifdef _WIN32
-    WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa)) { online = 0; printf("Online: WSAStartup failed\n"); return; }
 #endif
     struct in_addr a;
     if (inet_pton(AF_INET, server_host, &a) == 1) server_addr = a.s_addr;
@@ -136,20 +149,71 @@ static void configure(void) {
             freeaddrinfo(res);
         }
     }
+    const uint32_t server_host_order = ntohl(server_addr);
+    if (!server_addr || (server_host_order >> 24) == 0 || (server_host_order >> 24) >= 224) {
+        online = 0; printf("Online: invalid server address %s\n", server_host); return;
+    }
     const char *log = getenv("BB_NET_LOG");
     net_log = log && *log ? atoi(log) : 1;
     const char *trace = getenv("BB_NET_TRACE_SIZE");
     net_trace_size = trace && *trace ? strtoull(trace, NULL, 0) : 0;
-    char text[INET_ADDRSTRLEN] = "?";
+    if (!configure_local_address()) { online = 0; printf("Online: no usable non-loopback IPv4 interface\n"); return; }
+    char text[INET_ADDRSTRLEN] = "?", local[INET_ADDRSTRLEN] = "?";
     inet_ntop(AF_INET, &server_addr, text, sizeof text);
-    printf("Online: server %s (%s); PSN simulated (signed in, PS Plus); only *.ea.com is resolved\n",
-           server_host, text);
+    inet_ntop(AF_INET, &local_addr, local, sizeof local);
+    printf("Online: server %s (%s), local %s; PSN simulated (signed in, PS Plus); only *.ea.com is resolved\n",
+           server_host, text, local);
+}
+static void configure(void) {
+    pthread_mutex_lock(&configure_lock);
+    if (online < 0) configure_unlocked();
+    pthread_mutex_unlock(&configure_lock);
 }
 #define LOG(...) do { if (net_log) { printf("Net: " __VA_ARGS__); putchar('\n'); } } while (0)
 
 /* ---- PS4 network errors: 0x80410100 | errno (BSD numbers), errno also in sceNetErrnoLoc ---- */
+#if defined(_WIN32) && defined(UFC4_DONOR_EXTENSION)
+typedef DWORD (WINAPI *FlsAllocFunction)(PFLS_CALLBACK_FUNCTION);
+typedef PVOID (WINAPI *FlsGetFunction)(DWORD);
+typedef BOOL (WINAPI *FlsSetFunction)(DWORD, PVOID);
+static FlsAllocFunction fls_alloc;
+static FlsGetFunction fls_get;
+static FlsSetFunction fls_set;
+static DWORD net_errno_slot = FLS_OUT_OF_INDEXES;
+static pthread_mutex_t net_errno_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t net_errno_fallback;
+static void CALLBACK net_errno_destroy(void *value) { free(value); }
+static int load_fls_functions(void) {
+    if (fls_alloc && fls_get && fls_set) return 1;
+    HMODULE kernel = GetModuleHandleA("kernel32.dll");
+    fls_alloc = (FlsAllocFunction)(void *)GetProcAddress(kernel, "FlsAlloc");
+    fls_get = (FlsGetFunction)(void *)GetProcAddress(kernel, "FlsGetValue");
+    fls_set = (FlsSetFunction)(void *)GetProcAddress(kernel, "FlsSetValue");
+    return fls_alloc && fls_get && fls_set;
+}
+static int32_t *net_errno_location(void) {
+    pthread_mutex_lock(&net_errno_lock);
+    if (net_errno_slot == FLS_OUT_OF_INDEXES && load_fls_functions())
+        net_errno_slot = fls_alloc(net_errno_destroy);
+    const int available = net_errno_slot != FLS_OUT_OF_INDEXES;
+    pthread_mutex_unlock(&net_errno_lock);
+    if (!available) return &net_errno_fallback;
+    PVOID value = fls_get(net_errno_slot);
+    if (!value) {
+        value = calloc(1, sizeof(int32_t));
+        if (!value || !fls_set(net_errno_slot, value)) {
+            free(value);
+            return &net_errno_fallback;
+        }
+    }
+    return value;
+}
+#define net_errno_value (*net_errno_location())
+#else
 static __thread int32_t net_errno_value;
-static ABI int32_t *net_errno_loc(void) { return &net_errno_value; }
+static int32_t *net_errno_location(void) { return &net_errno_value; }
+#endif
+static ABI int32_t *net_errno_loc(void) { return net_errno_location(); }
 static int32_t fail(int ps_errno) { net_errno_value = ps_errno; return (int32_t)(0x80410100u | (uint32_t)ps_errno); }
 static int host_errno(void) {
 #ifdef _WIN32
@@ -204,13 +268,11 @@ static void to_ps(const struct sockaddr_in *h, void *ps, uint32_t *len) {
     if (ps) memcpy(ps, &a, sizeof a);
     if (len) *len = sizeof a;
 }
-static const char *addr_text(const void *ps) {
-    static __thread char text[48];
+static void addr_text(const void *ps, char *text, size_t size) {
     const PsSockaddrIn *a = ps;
     char ip[INET_ADDRSTRLEN] = "?";
     if (a) inet_ntop(AF_INET, &a->addr, ip, sizeof ip);
-    snprintf(text, sizeof text, "%s:%u", ip, a ? ntohs(a->port) : 0);
-    return text;
+    snprintf(text, size, "%s:%u", ip, a ? ntohs(a->port) : 0);
 }
 
 /* The server runs as a normal user: ports below 1024 on it (443, 80) are reached at +40000. */
@@ -218,6 +280,7 @@ static void remap_port(struct sockaddr_in *h) {
     if (h->sin_addr.s_addr == server_addr && ntohs(h->sin_port) < 1024)
         h->sin_port = htons((uint16_t)(ntohs(h->sin_port) + 40000));
 }
+static uint32_t local_address(void);
 #include "runtime_net_p2p.h"
 static ABI int32_t net_init(void) { configure(); return 0; }
 static ABI int32_t net_term(void) { return 0; }
@@ -248,7 +311,6 @@ static ABI int32_t net_close(int id) {
     LOG("close %d", id);
     return k ? 0 : fail(9);
 }
-static uint32_t local_address(void);
 static ABI int32_t net_bind(int id, const void *addr, uint32_t len) {
     Socket *k = get_socket(id); if (!k || !addr) return fail(9);
     if (len < sizeof(PsSockaddrIn)) return fail(22);
@@ -258,7 +320,8 @@ static ABI int32_t net_bind(int id, const void *addr, uint32_t len) {
      * local server (loopback) and the other player (LAN) both reach the socket. */
     if (h.sin_addr.s_addr == local_address()) h.sin_addr.s_addr = htonl(INADDR_ANY);
     const int r = bind(k->s, (struct sockaddr *)&h, sizeof h);
-    LOG("bind %d %s -> %d", id, addr_text(addr), r);
+    char text[48]; addr_text(addr, text, sizeof text);
+    LOG("bind %d %s -> %d", id, text, r);
     return r == 0 ? 0 : fail(host_errno());
 }
 static ABI int32_t net_listen(int id, int backlog) {
@@ -278,7 +341,8 @@ static ABI int32_t net_accept(int id, void *addr, uint32_t *len) {
     pthread_mutex_unlock(&lock);
     if (!nid) { close_socket(s); return fail(24); }
     to_ps(&h, addr, len);
-    LOG("accept %d -> %d from %s", id, nid, addr_text(addr));
+    char text[48]; addr_text(addr, text, sizeof text);
+    LOG("accept %d -> %d from %s", id, nid, text);
     return nid;
 }
 static ABI int32_t net_connect(int id, const void *addr, uint32_t len) {
@@ -296,7 +360,8 @@ static ABI int32_t net_connect(int id, const void *addr, uint32_t len) {
     remap_port(&h);
     const int r = connect(k->s, (struct sockaddr *)&h, sizeof h);
     const int e = r == 0 ? 0 : host_errno();
-    LOG("connect %d %s -> %s", id, addr_text(addr), r == 0 ? "ok" : e == 36 || e == 35 ? "in progress" : "error");
+    char text[48]; addr_text(addr, text, sizeof text);
+    LOG("connect %d %s -> %s", id, text, r == 0 ? "ok" : e == 36 || e == 35 ? "in progress" : "error");
     if (r == 0) return 0;
     return fail(e == 35 ? 36 : e); /* non-blocking connect: EINPROGRESS */
 }
@@ -330,31 +395,54 @@ __attribute__((noinline)) static void net_trace_stack(const char *what, int id, 
             ++found;
         }
     }
+    char peer_text[48]; addr_text(peer, peer_text, sizeof peer_text);
     LOG("trace: UDP %s socket %d peer %s size %zu guest return addresses:%s",
-        what, id, peer ? addr_text(peer) : "-", size, found ? line : " (none)");
+        what, id, peer ? peer_text : "-", size, found ? line : " (none)");
 }
-/* BB_NET_TRAP=comp:cmd (hex): when the game sends that Blaze request, log the return addresses
- * into the game's code still on this thread's stack (guest offsets), to find the caller. */
-static void net_trap(const void *buf, uint64_t size) {
-    static int comp = -1, cmd = -1;
-    if (comp == -1) {
-        const char *t = getenv("BB_NET_TRAP");
-        if (!t || sscanf(t, "%x:%x", (unsigned *)&comp, (unsigned *)&cmd) != 2) comp = -2;
+/* BB_NET_TRAP / BB_NET_RECV_TRAP=comp:cmd (hex): log guest return addresses for a Blaze frame. */
+__attribute__((noinline)) static void net_trap(const void *buf, uint64_t size, int receiving) {
+    static int send_comp = -1, send_cmd = -1, recv_comp = -1, recv_cmd = -1;
+    int *comp = receiving ? &recv_comp : &send_comp;
+    int *cmd = receiving ? &recv_cmd : &send_cmd;
+    if (*comp == -1) {
+        const char *t = getenv(receiving ? "BB_NET_RECV_TRAP" : "BB_NET_TRAP");
+        if (!t || sscanf(t, "%x:%x", (unsigned *)comp, (unsigned *)cmd) != 2) *comp = -2;
     }
-    if (comp < 0 || size < 16) return;
+    if (*comp < 0 || size < 16) return;
     const uint8_t *b = buf;
     int hit = 0;
     for (uint64_t i = 0; i + 16 <= size && !hit; ++i)
-        hit = b[i + 6] == (comp >> 8 & 0xff) && b[i + 7] == (comp & 0xff) && b[i + 8] == (cmd >> 8 & 0xff) &&
-              b[i + 9] == (cmd & 0xff) && (b[i + 13] >> 5) == 0 && b[i] == 0 && b[i + 1] == 0;
+        hit = b[i + 6] == (*comp >> 8 & 0xff) && b[i + 7] == (*comp & 0xff) &&
+              b[i + 8] == (*cmd >> 8 & 0xff) && b[i + 9] == (*cmd & 0xff) &&
+              (b[i + 13] >> 5) == (receiving ? 2 : 0) && b[i] == 0 && b[i + 1] == 0;
     if (!hit) return;
     const uintptr_t lo = 0x800000000ull, hi = 0x800000000ull + 0x50d96dcull;
+    const uintptr_t direct0 = (uintptr_t)__builtin_return_address(0);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wframe-address"
+    const uintptr_t direct1 = (uintptr_t)__builtin_return_address(1);
+#pragma clang diagnostic pop
+    LOG("trap: Blaze %x:%x %s direct returns: %#lx %#lx", *comp, *cmd,
+        receiving ? "received" : "sent", (unsigned long)direct0, (unsigned long)direct1);
+    LOG("trap: Blaze %x:%x %s direct return offsets: +%#lx +%#lx", *comp, *cmd,
+        receiving ? "received" : "sent", (unsigned long)(direct0 - lo), (unsigned long)(direct1 - lo));
     const uintptr_t top = platform_thread_stack_top();
     const uintptr_t *sp = (const uintptr_t *)__builtin_frame_address(0);
     char line[2048]; int n = 0, found = 0;
     for (int i = 0; i < 20000 && (uintptr_t)(sp + i + 1) <= top && found < 60 && n < (int)sizeof line - 24; ++i)
         if (sp[i] >= lo && sp[i] < hi) { n += snprintf(line + n, sizeof line - n, " +%#lx", (unsigned long)(sp[i] - lo)); ++found; }
-    LOG("trap: Blaze %x:%x sent; game return addresses on the stack:%s", comp, cmd, line);
+    LOG("trap: Blaze %x:%x %s; game return addresses on the stack:%s", *comp, *cmd,
+        receiving ? "received" : "sent", line);
+    n = 0; found = 0;
+    const uintptr_t *fp = (const uintptr_t *)__builtin_frame_address(0);
+    for (int i = 0; i < 128 && fp > sp && (uintptr_t)(fp + 1) <= top && found < 60 && n < (int)sizeof line - 24; ++i) {
+        const uintptr_t next = fp[0], ret = fp[1];
+        if (ret >= lo && ret < hi) { n += snprintf(line + n, sizeof line - n, " +%#lx", (unsigned long)(ret - lo)); ++found; }
+        if (next <= (uintptr_t)fp || next + 16 > top || (next & 7)) break;
+        fp = (const uintptr_t *)next;
+    }
+    LOG("trap: Blaze %x:%x %s frame-chain return addresses:%s", *comp, *cmd,
+        receiving ? "received" : "sent", line);
 #ifndef _WIN32
     /* BB_NET_TRAP_DUMP=file: also save the game image as it is now (initialized reflection tables,
      * game state), readable regions only, for offline analysis. Once. */
@@ -385,7 +473,7 @@ static void net_trap(const void *buf, uint64_t size) {
 }
 static ABI int32_t net_send(int id, const void *buf, uint64_t size, int flags) {
     Socket *k = get_socket(id); if (!k) return fail(9);
-    net_trap(buf, size);
+    net_trap(buf, size, 0);
     if (k->type == 6) return p2p_send(id, buf, size, flags, NULL);
     const long r = send(k->s, buf, (int)size, host_flags(flags));
     if (net_log > 1) LOG("send %d %llu -> %ld", id, (unsigned long long)size, r);
@@ -400,7 +488,8 @@ static ABI int32_t net_sendto(int id, const void *buf, uint64_t size, int flags,
     long r;
     if (addr) { to_host(addr, &h); r = sendto(k->s, buf, (int)size, host_flags(flags), (struct sockaddr *)&h, sizeof h); }
     else r = send(k->s, buf, (int)size, host_flags(flags));
-    if (net_log > 1) LOG("sendto %d %s %llu -> %ld", id, addr ? addr_text(addr) : "-", (unsigned long long)size, r);
+    char text[48]; addr_text(addr, text, sizeof text);
+    if (net_log > 1) LOG("sendto %d %s %llu -> %ld", id, addr ? text : "-", (unsigned long long)size, r);
     if (net_log > 2 && r > 0) log_bytes("sendto", buf, (size_t)r);
     return r >= 0 ? (int32_t)r : fail(host_errno());
 }
@@ -408,6 +497,7 @@ static ABI int32_t net_recv(int id, void *buf, uint64_t size, int flags) {
     Socket *k = get_socket(id); if (!k) return fail(9);
     if (k->type == 6) return p2p_recv(id, buf, size, flags, NULL, NULL);
     const long r = recv(k->s, buf, (int)size, host_flags(flags));
+    if (r > 0) net_trap(buf, (uint64_t)r, 1);
     if (net_log > 1 && r != -1) LOG("recv %d %llu -> %ld", id, (unsigned long long)size, r);
     return r >= 0 ? (int32_t)r : fail(host_errno());
 }
@@ -419,7 +509,8 @@ static ABI int32_t net_recvfrom(int id, void *buf, uint64_t size, int flags, voi
     if (r < 0) return fail(host_errno());
     to_ps(&h, addr, len);
     if (k->type == 2) net_trace_stack("recv", id, (size_t)r, addr);
-    if (net_log > 1) LOG("recvfrom %d %s -> %ld", id, addr_text(addr), r);
+    char text[48]; addr_text(addr, text, sizeof text);
+    if (net_log > 1) LOG("recvfrom %d %s -> %ld", id, text, r);
     if (net_log > 2 && r > 0) log_bytes("recvfrom", buf, (size_t)r);
     return (int32_t)r;
 }
@@ -646,7 +737,7 @@ static ABI int32_t resolver_aton(int id, const uint32_t *addr, char *host, int s
 static ABI int32_t resolver_get_error(int id, int32_t *result) { (void)id; if (result) *result = resolver_error; return 0; }
 static ABI int32_t resolver_abort(int id, int flags) { (void)id; (void)flags; return 0; }
 
-/* ---- NetCtl: connected, with the address of the interface that reaches the server ---- */
+/* ---- NetCtl: connected, with the address and prefix of a usable local interface ---- */
 static uint32_t route_source(uint32_t to) { /* the interface address a datagram to `to` leaves from */
     uint32_t source = 0;
     HostSocket s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -658,20 +749,172 @@ static uint32_t route_source(uint32_t to) { /* the interface address a datagram 
     if (s != BAD_SOCKET) close_socket(s);
     return source;
 }
-static int is_loopback(uint32_t a) { return (ntohl(a) >> 24) == 127; }
-static uint32_t local_address(void) {
-    /* The address the other player reaches this PC at. With the server on this PC (127.0.0.1)
-     * that is the LAN interface, not loopback; the game announces it to the peer. */
-    static uint32_t cached;
-    if (cached) return cached;
-    cached = route_source(server_addr);
-    if (!cached || is_loopback(cached)) {
-        const uint32_t lan = route_source(htonl(0xc0a80101)); /* any LAN route: 192.168.1.1 */
-        if (lan && !is_loopback(lan)) cached = lan;
-    }
-    if (!cached) cached = htonl(0x7f000001);
-    return cached;
+static int usable_local(uint32_t a) {
+    const uint32_t first = ntohl(a) >> 24;
+    return a && first != 127 && first != 169 && first < 224;
 }
+static int private_or_cgnat(uint32_t a) {
+    const uint32_t host = ntohl(a);
+    return (host >> 24) == 10 || ((host >> 24) == 172 && ((host >> 16) & 0xff) >= 16 && ((host >> 16) & 0xff) <= 31) ||
+        ((host >> 24) == 192 && ((host >> 16) & 0xff) == 168) ||
+        ((host >> 24) == 100 && ((host >> 16) & 0xff) >= 64 && ((host >> 16) & 0xff) <= 127);
+}
+static int interface_rank(uint32_t address, int vpn, int virtual) {
+    if (vpn) return 0;
+    if (virtual) return 3;
+    return private_or_cgnat(address) ? 1 : 2;
+}
+static const char *vpn_names[] = {"radmin", "tailscale", "hamachi", "zerotier", "wireguard", "openvpn", "netbird", "cloudflare warp"};
+static const char *virtual_names[] = {"vmware", "virtualbox", "hyper-v", "vethernet", "wsl", "happ-xray"};
+#ifndef _WIN32
+static int narrow_contains(const char *name, const char *token) {
+    const size_t length = strlen(token);
+    for (; *name; ++name) if (!strncasecmp(name, token, length)) return 1;
+    return 0;
+}
+static int narrow_rank(const char *name, uint32_t address) {
+    int vpn = 0, virtual = 0;
+    for (size_t i = 0; i < sizeof vpn_names / sizeof vpn_names[0]; ++i) vpn |= narrow_contains(name, vpn_names[i]);
+    for (size_t i = 0; i < sizeof virtual_names / sizeof virtual_names[0]; ++i) virtual |= narrow_contains(name, virtual_names[i]);
+    return interface_rank(address, vpn, virtual);
+}
+#endif
+#ifdef _WIN32
+static int wide_contains(const wchar_t *name, const wchar_t *token) {
+    const size_t length = wcslen(token);
+    for (; *name; ++name) {
+        size_t i = 0;
+        while (i < length && name[i] && token[i]) {
+            wchar_t a = name[i], b = token[i];
+            if (a >= L'A' && a <= L'Z') a += L'a' - L'A';
+            if (b >= L'A' && b <= L'Z') b += L'a' - L'A';
+            if (a != b) break;
+            ++i;
+        }
+        if (i == length) return 1;
+    }
+    return 0;
+}
+static int wide_rank(const wchar_t *name, uint32_t address) {
+    int vpn = 0, virtual = 0;
+    for (size_t i = 0; i < sizeof vpn_names / sizeof vpn_names[0]; ++i) {
+        wchar_t token[64];
+        MultiByteToWideChar(CP_UTF8, 0, vpn_names[i], -1, token, 64);
+        vpn |= wide_contains(name, token);
+    }
+    for (size_t i = 0; i < sizeof virtual_names / sizeof virtual_names[0]; ++i) {
+        wchar_t token[64];
+        MultiByteToWideChar(CP_UTF8, 0, virtual_names[i], -1, token, 64);
+        virtual |= wide_contains(name, token);
+    }
+    return interface_rank(address, vpn, virtual);
+}
+#if defined(UFC4_DONOR_EXTENSION)
+typedef DWORD (WINAPI *GetAdaptersAddressesFunction)(ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES, PULONG);
+typedef void (WINAPI *FreeMibTableFunction)(PVOID);
+static GetAdaptersAddressesFunction donor_get_adapters_addresses;
+static FreeMibTableFunction donor_free_mib_table;
+static int load_adapter_functions(void) {
+    if (donor_get_adapters_addresses && donor_free_mib_table) return 1;
+    HMODULE module = GetModuleHandleA("iphlpapi.dll");
+    if (!module) module = LoadLibraryA("iphlpapi.dll");
+    if (!module) return 0;
+    donor_get_adapters_addresses = (GetAdaptersAddressesFunction)(void *)GetProcAddress(module, "GetAdaptersAddresses");
+    donor_free_mib_table = (FreeMibTableFunction)(void *)GetProcAddress(module, "FreeMibTable");
+    return donor_get_adapters_addresses && donor_free_mib_table;
+}
+static void free_adapter_addresses(IP_ADAPTER_ADDRESSES *addresses) { donor_free_mib_table(addresses); }
+#else
+static void free_adapter_addresses(IP_ADAPTER_ADDRESSES *addresses) { free(addresses); }
+#endif
+static int windows_local_interface(uint32_t wanted, uint32_t *best, uint32_t *best_mask) {
+#if defined(UFC4_DONOR_EXTENSION)
+    if (!load_adapter_functions()) return 0;
+#endif
+    ULONG bytes = 32768;
+    IP_ADAPTER_ADDRESSES *addresses = malloc(bytes);
+    if (!addresses) return 0;
+    for (;;) {
+#if defined(UFC4_DONOR_EXTENSION)
+        const DWORD result = donor_get_adapters_addresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER, NULL, addresses, &bytes);
+#else
+        const DWORD result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER, NULL, addresses, &bytes);
+#endif
+        if (result == NO_ERROR) break;
+        free_adapter_addresses(addresses);
+        if (result != ERROR_BUFFER_OVERFLOW || bytes > (1u << 20)) return 0;
+        addresses = malloc(bytes);
+        if (!addresses) return 0;
+    }
+    int found = 0, best_rank = INT_MAX;
+    for (IP_ADAPTER_ADDRESSES *adapter = addresses; adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp) continue;
+        for (IP_ADAPTER_UNICAST_ADDRESS *item = adapter->FirstUnicastAddress; item; item = item->Next) {
+            if (item->Address.lpSockaddr->sa_family != AF_INET) continue;
+            const uint32_t address = ((struct sockaddr_in *)item->Address.lpSockaddr)->sin_addr.s_addr;
+            if (!usable_local(address) || (wanted && address != wanted)) continue;
+            const int rank = wide_rank(adapter->FriendlyName, address);
+            if (!found || rank < best_rank) {
+                found = 1; best_rank = rank; *best = address;
+                *best_mask = item->OnLinkPrefixLength ? htonl(UINT32_MAX << (32 - item->OnLinkPrefixLength)) : 0;
+            }
+        }
+    }
+    free_adapter_addresses(addresses);
+    return found;
+}
+#else
+static int posix_local_interface(uint32_t wanted, uint32_t *best, uint32_t *best_mask) {
+    struct ifaddrs *addresses = NULL;
+    if (getifaddrs(&addresses)) return 0;
+    int found = 0, best_rank = INT_MAX;
+    for (struct ifaddrs *item = addresses; item; item = item->ifa_next) {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET || !(item->ifa_flags & IFF_UP) ||
+            (item->ifa_flags & IFF_LOOPBACK)) continue;
+        const uint32_t address = ((struct sockaddr_in *)item->ifa_addr)->sin_addr.s_addr;
+        if (!usable_local(address) || (wanted && address != wanted)) continue;
+        const int rank = narrow_rank(item->ifa_name, address);
+        if (!found || rank < best_rank) {
+            found = 1; best_rank = rank; *best = address;
+            *best_mask = item->ifa_netmask ? ((struct sockaddr_in *)item->ifa_netmask)->sin_addr.s_addr : htonl(UINT32_MAX);
+        }
+    }
+    freeifaddrs(addresses);
+    return found;
+}
+#endif
+static int find_local_interface(uint32_t wanted, uint32_t *best, uint32_t *best_mask) {
+#ifdef _WIN32
+    return windows_local_interface(wanted, best, best_mask);
+#else
+    return posix_local_interface(wanted, best, best_mask);
+#endif
+}
+static int configure_local_address(void) {
+    const char *requested = getenv("BB_ONLINE_ADDRESS");
+    if (requested && *requested) {
+        struct in_addr parsed;
+        if (inet_pton(AF_INET, requested, &parsed) != 1 || !usable_local(parsed.s_addr) ||
+            !find_local_interface(parsed.s_addr, &local_addr, &local_mask)) {
+            printf("Online: BB_ONLINE_ADDRESS=%s is not assigned to an active interface\n", requested);
+            return 0;
+        }
+        LOG("selected local address %s", requested);
+        return 1;
+    }
+    const uint32_t source = route_source(server_addr);
+    if (usable_local(source) && find_local_interface(source, &local_addr, &local_mask)) return 1;
+    if (find_local_interface(0, &local_addr, &local_mask)) {
+        LOG("selected local interface address (server route was loopback or unavailable)");
+        return 1;
+    }
+    const uint32_t fallback_source = route_source(htonl(0x08080808));
+    return usable_local(fallback_source) && find_local_interface(fallback_source, &local_addr, &local_mask);
+}
+static uint32_t local_address(void) { return local_addr; }
+static uint32_t local_netmask(void) { return local_mask; }
 static ABI int32_t netctl_init(void) { configure(); return 0; }
 static ABI int32_t netctl_term(void) { return 0; }
 static ABI int32_t netctl_state(int32_t *state) { if (!state) return (int32_t)0x80412107; *state = 3; return 0; } /* IPOBTAINED */
@@ -679,7 +922,7 @@ static ABI int32_t netctl_info(int code, void *info) {
     if (!info) return (int32_t)0x80412107;
     switch (code) {
     case 14: inet_ntop(AF_INET, &(uint32_t){local_address()}, info, 16); break;   /* IP_ADDRESS */
-    case 15: snprintf(info, 16, "255.255.255.0"); break;                            /* NETMASK */
+    case 15: inet_ntop(AF_INET, &(uint32_t){local_netmask()}, info, 16); break;       /* NETMASK */
     case 16: case 17: inet_ntop(AF_INET, &server_addr, info, 16); break;            /* ROUTE, DNS */
     case 18: snprintf(info, 16, "0.0.0.0"); break;
     case 3: *(uint32_t *)info = 1500; break;                                         /* MTU */

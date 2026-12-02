@@ -272,6 +272,8 @@ async def blaze(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             data = await reader.read(65536)
             if not data:
                 break
+            if os.environ.get('UFC4_BLAZE_RAW'):
+                print(f'{stamp()} blaze raw: {len(data)} B {data[:96].hex(" ")}', flush=True)
             buffer += data
             for frame in read_frames(buffer):
                 if frame.msg_type == PING:
@@ -466,10 +468,19 @@ def nucleus_answer(request: bytes) -> bytes:
         if url.path == '/easo/auth/nv2/auth':
             print(f'{stamp()} easo: login for {headers.get("X-UFC3-Online-Id", "Player")}', flush=True)
             return easo_login_answer(headers)
+        if url.path == '/pinEvents' or url.path.startswith('/bugsentry/'):
+            preview = body[:16384].decode('utf-8', 'replace').replace('\n', ' ')
+            print(f'{stamp()} {url.path} {len(body)} bytes: {preview}', flush=True)
         if url.path.startswith('/aruba/'):
+            preview = body[:8192].decode('utf-8', 'replace').replace('\n', ' ')
+            print(f'{stamp()} aruba action {len(body)} bytes: {preview}', flush=True)
             return json_answer('200 OK', {'messages': []})
+        if url.path == '/proxy/identity/pids/me':
+            account = IDENTITIES.account(psn_id, headers.get('X-UFC3-Online-Id', 'Player'))
+            return json_answer('200 OK', {'pid': {'pidId': account.id, 'pidType': 'NUCLEUS',
+                                                  'namespace': 'emea', 'status': 'ACTIVE'}})
         if url.path == '/xmshd/search':
-            preview = body[:180].decode('utf-8', 'replace').replace('\n', ' ')
+            preview = body[:4096].decode('utf-8', 'replace').replace('\n', ' ')
             print(f'{stamp()} xmshd search {len(body)} bytes: {preview}', flush=True)
             return json_answer('200 OK', {'results': [], 'count': 0, 'totalCount': 0})
         if url.path == '/connect/tokeninfo':

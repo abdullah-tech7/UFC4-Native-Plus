@@ -12,6 +12,7 @@
 
 extern int32_t *runtime_errno(void);
 extern uintptr_t runtime_services_resolve(const char *);
+extern uintptr_t ufc4_audio_in_resolve(const char *);
 extern const char *runtime_symbol(const char *);
 
 typedef struct { uint8_t length,family; uint16_t port; uint32_t address; uint8_t padding[8]; } U4Address;
@@ -165,6 +166,7 @@ static GUEST int64_t u4_net_receive(int id,void *buffer,uint64_t size,int flags,
 static GUEST int64_t u4_net_recv(int id,void *buffer,uint64_t size,int flags) { return u4_net_receive(id,buffer,size,flags,NULL,NULL); }
 
 uintptr_t ufc4_services_resolve(const char *name) {
+    uintptr_t audio=ufc4_audio_in_resolve(name);if(audio)return audio;
     uintptr_t dialog=u4_dialog_resolve(name);if(dialog)return dialog;
     const char *symbol=runtime_symbol(name);
     const char *library=strchr(name,'#');

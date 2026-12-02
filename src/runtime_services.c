@@ -624,6 +624,7 @@ static const RuntimeExport exports[]={
     {"sceVoiceStart",ok_void}, {"sceVoiceStop",ok_void}, {"sceVoiceGetPortInfo",voice_info},
     {"sceVoiceReadFromOPort",voice_read}, {"sceVoiceWriteToIPort",voice_write},
     {"sceAudioInInput",audio_in_open}, {"sceAudioInClose",audio_in_open},
+    {"sceAudioInGetSilentState",audio_in_open}, {"sceAudioInIsSharedDevice",audio_in_open},
     {"sceNpMatching2Initialize",ok_void}, {"sceNpMatching2Terminate",ok_void},
     {"sceNpMatching2CreateContext",np_signed_out},
     {"sceNpSignalingInitialize",ok_void}, {"sceNpSignalingTerminate",ok_void},

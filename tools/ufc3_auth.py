@@ -45,9 +45,10 @@ class IdentityStore:
         self.codes[code] = (account, client_id, now + 300)
         return code
 
-    def redeem_code(self, code, client_id, psn_id):
+    def redeem_code(self, code, client_id, psn_id=None):
         record = self.codes.get(code)
-        if not record or record[1] != client_id or record[0].psn_id != psn_id or record[2] <= time.monotonic():
+        if (not record or record[1] != client_id or
+                (psn_id is not None and record[0].psn_id != psn_id) or record[2] <= time.monotonic()):
             raise ValueError('invalid or expired OAuth code')
         del self.codes[code]
         return record[0]

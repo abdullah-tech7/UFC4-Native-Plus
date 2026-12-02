@@ -16,6 +16,12 @@
 #include "ufc4_time.h"
 #include "ufc4_file_diag.c"
 extern uintptr_t runtime_kernel_resolve(const char *name);
+static GUEST int32_t u4_audio_in_unavailable(void) { return (int32_t)0x80260109; }
+uintptr_t ufc4_audio_in_resolve(const char *name) {
+    if (!strcmp(name,"BohEAQ7DlUE#libSceAudioIn") || !strcmp(name,"6QP1MzdFWhs#libSceAudioIn"))
+        return (uintptr_t)u4_audio_in_unavailable;
+    return 0;
+}
 uintptr_t ufc4_kernel_resolve(const char *name) {
     uintptr_t diagnostic=u4_file_diagnostic(name);
     if (diagnostic) return diagnostic;
@@ -33,6 +39,7 @@ uintptr_t ufc4_kernel_lookup(const void *table,size_t count,const char *name) {
 #else
 extern uintptr_t runtime_services_resolve(const char *name);
 uintptr_t ufc4_services_resolve(const char *name) {
+    uintptr_t audio=ufc4_audio_in_resolve(name);if(audio)return audio;
     uintptr_t dialog=u4_dialog_resolve(name);return dialog ? dialog : runtime_services_resolve(name);
 }
 #endif
@@ -41,6 +48,7 @@ extern uint64_t platform_monotonic_ns(void);
 extern int platform_sleep_ns(uint64_t ns);
 extern uint32_t platform_thread_id(void);
 #ifdef UFC4_DONOR_EXTENSION
+extern uintptr_t runtime_content_resolve(const char *name);
 #if !defined(UFC4_EXTENSION_TEST) && !defined(UFC4_DONOR_V015)
 #include "ufc4_texture_sync.c"
 #include "ufc4_texture_probe.c"
@@ -48,10 +56,6 @@ extern uint32_t platform_thread_id(void);
 #endif
 #ifdef UFC4_DONOR_V015
 extern void original_attach(void *) __asm__("attach.llvm.3127064991155529722");
-/* v0.1.5 adds an optional online provider before its services table. UFC4 is
- * explicitly offline: leave all imports to the existing offline services.
- */
-uintptr_t ufc4_offline_resolver(const char *name) { (void)name;return 0; }
 #else
 extern void original_attach(void *) __asm__("attach.llvm.350147966661975831");
 #endif
@@ -99,6 +103,20 @@ int ufc4_host_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
         }
         platform_sleep_ns(1000);
     }
+}
+#endif
+
+static GUEST int32_t ufc4_addon_list(uint32_t service,void *list,uint32_t capacity,uint32_t *hits) {
+    (void)service; (void)list; (void)capacity;
+    if ((!capacity || !list) && !hits) return (int32_t)0x80d90002;
+    if (hits) *hits=0;
+    return 0;
+}
+
+#ifdef UFC4_DONOR_EXTENSION
+uintptr_t ufc4_content_resolve(const char *name) {
+    if (!strcmp(name,"xnd8BJzAxmk#libSceAppContent")) return (uintptr_t)ufc4_addon_list;
+    return runtime_content_resolve(name);
 }
 #endif
 
