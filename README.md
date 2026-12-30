@@ -350,4 +350,12 @@ Visit **#Support_UFC4-Native-Plus** for troubleshooting, technical assistance, a
 
 ### 💬 Join the Community
 
-[Dynasty Team Discord](https://discord.gg/umgPu9r8a)
+[Dynasty Team Discord](https://discord.gg/zfxEDrEhV)
+
+### ☕ Support the Project
+
+If you enjoy UFC4 Native Plus and appreciate the work behind it, you can support its continued development by buying me a coffee.
+
+Your support is completely optional, but always appreciated. It helps motivate further improvements, fixes, and updates.
+
+**[Support UFC4 Native Plus on Ko-fi](https://ko-fi.com/abdullahtech)**
