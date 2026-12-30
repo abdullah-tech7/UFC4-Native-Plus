@@ -20,8 +20,19 @@ This is an unofficial community project. It is not affiliated with, endorsed by,
 
 - **US and EU Edition Support:** Supports both North American and European game editions.
 - **Game Update v28.00:** Targets the supported v28.00 update for both editions.
+- **Windows, Linux & Steam Deck:** Includes Linux desktop/runtime support, with Steam Deck support and platform-specific performance improvements.
 - **DLC Fighters in Career Mode:** Use DLC fighters in Career Mode without requiring separate DLC files.
 - **Two-Controller Support:** Play locally with two controllers, with separate configurations for each player.
+- **Bluetooth Controller Handling:** Improved detection, player assignment, and reconnection for two identical Bluetooth controllers.
+
+### 🌐 Online Multiplayer (LAN / VPN)
+
+Play private online matches with other UFC4 Native Plus users over a local network or VPN.
+
+- **Built-in Online Tab:** Choose Offline, Host, or Join directly from the Windows launcher.
+- **Host Setup:** Use the My IP button to fill in your IPv4 address and the Open Firewall Ports button to configure Windows Firewall.
+- **Windows ↔ Linux Cross-Play:** Play together across Windows, Linux, and Steam Deck over LAN or VPN.
+- **In-Launcher Instructions:** Follow the Host and Guest setup guides from the Online tab.
 
 ### 🛒 Unlock Vanity Clothing & Store Items
 - Added an optional feature to unlock all in-game vanity clothing and store items, including outfits, hats, tattoos, and accessories, without requiring an active connection to EA Online Store services. Items can be used when creating or customizing fighters, both inside and outside Career Mode.
@@ -51,6 +62,16 @@ Available graphics options:
 
 These settings provide more control over visual quality and performance, allowing users to reduce demanding effects based on their hardware.
 
+### 🚀 Upscaling & Frame Generation
+
+The launcher includes a dedicated Upscaler tab with support for modern upscaling technologies:
+
+- **AMD FidelityFX Super Resolution 3.1 (FSR 3.1).**
+- **NVIDIA Deep Learning Super Sampling (DLSS).**
+- **Selectable Quality Modes:** Native, Quality, Balanced, Performance, and Ultra Performance, with additional DLSS presets.
+- **FSR 3.1 Frame Generation:** Optional 2x frame generation for higher perceived frame rates and smoother gameplay.
+- **Automatic Frame Pacing:** Selects a suitable presentation mode when frame generation is enabled to avoid half-refresh-rate FPS locks and reduce UI ghosting.
+
 ### 🎮 Controller Customization
 
 A complete controller remapping system with separate configurations for Player 1 and Player 2.
@@ -73,15 +94,36 @@ A dedicated keyboard remapping system with customizable controls.
 - **Custom Key Bindings:** Customize keys for different combat actions.
 - **In-Game Remapping:** Switch between custom and default keyboard mappings while playing.
 - **Automatic Key Swapping:** Prevent conflicts between strike and modifier keys.
+- **Right Stick Remapping:** Configure independent keys for Player 1 and Player 2 for head movement and clinch controls.
+- **D-Pad Remapping:** Configure independent keys for Player 1 and Player 2 for taunts and menu navigation.
+- **Smart Conflict Prevention:** Automatically assigns alternative Right Stick and D-Pad layouts when movement keys change to avoid conflicts.
 - **Reset to Defaults:** Restore the original keyboard configuration.
 
 ### ⚡ Performance & Graphics Improvements
 
 - **Performance Optimizations:** Improved overall performance and smoother gameplay.
 - **Frame Pacing Improvements:** Reduced stuttering and improved frame pacing during fights.
+- **VSync & Presentation Control:** Includes a simple VSync On/Off control; supported configurations also provide Fifo/VSync, Mailbox, and Immediate presentation modes.
 - **Smoother Animations:** Improved the smoothness of strikes, hit animations, and visual effects.
 - **Memory Optimization:** Improved memory usage across different GPU and VRAM configurations.
 - **Low-End Hardware Support:** Includes lower internal resolution options and memory optimizations for less powerful systems.
+- **4GB VRAM Budgeting:** Automatically adjusts the texture memory budget on 4GB VRAM GPUs to reduce stuttering and help prevent VRAM overflow.
+- **4GB and 8GB GPU Fixes:** Includes memory-related fixes for some 4GB and 8GB VRAM GPUs and older graphics cards.
+- **Motion Blur Performance:** Disabling Motion Blur also reduces rendering workload and can improve performance.
+- **Reduced Diagnostic Overhead:** Heavy diagnostic logging is disabled by default to improve frame pacing and reduce log file sizes.
+- **Upscaler Compatibility:** Fixed a bottom-right black box that could appear with AMD FSR 3.1 or NVIDIA DLSS at certain internal resolutions.
+
+### 🛠️ Stability & Compatibility Fixes
+
+- Fixed a freezing issue affecting some systems, with additional optimizations for lower-end hardware.
+- Fixed crashes that could occur on first launch and on some systems when selecting a fighter.
+- Fixed the Career Mode sparring issue.
+- Fixed a Career Mode issue that could cause the selected difficulty to reset to Easy.
+- Fixed corrupted skin textures and dark blotches on laptops using integrated Intel graphics alongside a dedicated NVIDIA or AMD GPU.
+- Fixed player assignment and reconnection issues with identical Bluetooth controllers.
+- Fixed Xbox button icons not displaying correctly.
+- Fixed the zoom issue in 21:9 Ultrawide mode and the black logo appearing at the bottom of the screen.
+- Improved error messages to make missing game files easier to identify.
 
 ### 🔊 Audio Improvements
 
@@ -93,7 +135,9 @@ A dedicated keyboard remapping system with customizable controls.
 
 - A dedicated launcher for configuring and starting the port.
 - Resolution and graphics presets.
-- Custom graphics settings.
+- Custom graphics settings and a dedicated Upscaler tab for FSR 3.1 / DLSS.
+- VSync On/Off control and selectable presentation behavior where supported.
+- Online multiplayer controls for Offline, Host, and Join.
 - Controller and keyboard remapping.
 - Separate controller configurations for Player 1 and Player 2.
 - PlayStation and Xbox button icon selection.
